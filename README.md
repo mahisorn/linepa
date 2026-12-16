@@ -1,9 +1,9 @@
-# line-pa-starter (working name)
+# linepa
 
 Connect the Grok Bot you already have to your own LINE Official Account.
 One Cloudflare Worker on the free plan, with D1 for messages and R2 for files. No server to run.
 
-> Name, repo owner and license are not decided yet. No LICENSE file until they are.
+Public repository: [mahisorn/linepa](https://github.com/mahisorn/linepa). License: MIT.
 
 ## How it works
 
