@@ -5,6 +5,10 @@ One Cloudflare Worker on the free plan, with D1 for messages and R2 for files. N
 
 Public repository: [mahisorn/linepa](https://github.com/mahisorn/linepa). License: MIT.
 
+Give before take.
+
+If you want to talk to me, add [@308dxwvp](https://line.me/R/ti/p/@308dxwvp) on LINE.
+
 ## Prompt for your Grok Bot
 
 Paste this to your Grok Bot:
