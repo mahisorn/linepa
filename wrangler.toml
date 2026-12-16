@@ -14,6 +14,9 @@ PUBLIC_BASE_URL = ""
 ALLOWED_ROOM_IDS = ""
 # How long signed file links stay valid, in seconds (default 7 days).
 FILE_LINK_TTL_SECONDS = "604800"
+# Lets the bot upload a file for a room and get a saved, signed link (POST /bot/upload).
+# "on" (default) or "off". When off, uploads are refused; file links already issued keep working.
+OUTGOING_FILE_LINKS = "on"
 
 # Secrets (never put these here; use `wrangler secret put NAME` or .dev.vars locally):
 #   LINE_CHANNEL_SECRET        LINE Messaging API channel secret (verifies webhooks)

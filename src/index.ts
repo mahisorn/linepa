@@ -4,6 +4,7 @@
  *   LINE ──POST /line/webhook──▶ Worker ──save──▶ D1 (+ R2 for files)
  *                                   └──POST BOT_WAKE_URL──▶ your Grok Bot
  *   your Grok Bot ──POST /bot/reply──▶ Worker ──reply or push──▶ LINE
+ *   your Grok Bot ──POST /bot/upload─▶ Worker ──save in R2, send a link or image──▶ LINE   (optional)
  */
 
 export interface Env {
@@ -14,6 +15,7 @@ export interface Env {
   PUBLIC_BASE_URL: string;
   ALLOWED_ROOM_IDS: string;
   FILE_LINK_TTL_SECONDS: string;
+  OUTGOING_FILE_LINKS?: string;
   LINE_CHANNEL_SECRET: string;
   LINE_CHANNEL_ACCESS_TOKEN: string;
   BOT_WAKE_URL: string;
@@ -52,6 +54,7 @@ export default {
       if (req.method === "GET" && url.pathname === "/health") return json({ ok: true });
       if (req.method === "POST" && url.pathname === "/line/webhook") return await lineWebhook(req, env, ctx);
       if (req.method === "POST" && url.pathname === "/bot/reply") return await botReply(req, env);
+      if (req.method === "POST" && url.pathname === "/bot/upload") return await botUpload(req, env, url);
       if (req.method === "GET" && url.pathname === "/bot/messages") return await botMessages(req, env, url);
       if (req.method === "GET" && url.pathname.startsWith("/files/")) return await serveFile(env, url);
       return json({ error: "not found" }, 404);
@@ -174,6 +177,14 @@ async function wakeBot(env: Env, req: Request, messageId: number, room: { id: st
       replyTokenUntil: ev.replyToken ? new Date(Date.now() + REPLY_TOKEN_TTL_MS).toISOString() : null,
     },
     history: { url: base + "/bot/messages?roomId=" + encodeURIComponent(room.id) + "&limit=20" },
+    upload: outgoingFileLinksOn(env)
+      ? {
+          url: base + "/bot/upload?roomId=" + encodeURIComponent(room.id) + "&fileName=<name>",
+          method: "POST",
+          auth: "Authorization: Bearer <your BOT_REPLY_SECRET>",
+          body: "the raw file bytes, with the file's Content-Type header (up to 50 MB)",
+        }
+      : null,
     rules: [
       "Reply only into this room. Never repeat content from other rooms.",
       "Say plainly what you can't do instead of guessing.",
@@ -214,24 +225,28 @@ async function botReply(req: Request, env: Env): Promise<Response> {
   if (!messages) return json({ error: "send text or 1-5 LINE message objects" }, 400);
 
   const now = Date.now();
-  const token = await claimReplyToken(env, roomId, body.replyToMessageId, now);
-  let via: "reply" | "push" = "push";
-  let res: Response | null = null;
-  if (token) {
-    res = await lineApi(env, "/v2/bot/message/reply", { replyToken: token, messages });
-    if (res.ok) via = "reply";
-    else console.warn("reply token rejected, falling back to push", res.status);
-  }
-  if (via === "push") {
-    res = await lineApi(env, "/v2/bot/message/push", { to: roomId, messages });
-    if (!res.ok) return json({ error: "LINE push failed", lineStatus: res.status }, 502);
-  }
+  const sent = await deliver(env, roomId, messages, body.replyToMessageId, now);
+  if (!sent.ok) return json({ error: "LINE push failed", lineStatus: sent.lineStatus }, 502);
+  const via = sent.via;
 
   const stmts = messages.map((msg) =>
     env.DB.prepare("INSERT INTO messages (room_id, direction, type, text, sent_via, created_at) VALUES (?1, 'out', ?2, ?3, ?4, ?5)")
       .bind(roomId, String((msg as { type?: string }).type ?? "unknown"), (msg as { text?: string }).text ?? null, via, now));
   await env.DB.batch(stmts);
   return json({ ok: true, via, sent: messages.length });
+}
+
+/** Send to LINE with the reply token when one is still fresh, otherwise push. */
+async function deliver(env: Env, roomId: string, messages: unknown[], replyToMessageId: number | undefined, now: number):
+  Promise<{ ok: true; via: "reply" | "push" } | { ok: false; lineStatus: number }> {
+  const token = await claimReplyToken(env, roomId, replyToMessageId, now);
+  if (token) {
+    const res = await lineApi(env, "/v2/bot/message/reply", { replyToken: token, messages });
+    if (res.ok) return { ok: true, via: "reply" };
+    console.warn("reply token rejected, falling back to push", res.status);
+  }
+  const res = await lineApi(env, "/v2/bot/message/push", { to: roomId, messages });
+  return res.ok ? { ok: true, via: "push" } : { ok: false, lineStatus: res.status };
 }
 
 function buildMessages(body: ReplyBody): unknown[] | null {
@@ -278,6 +293,84 @@ async function botMessages(req: Request, env: Env, url: URL): Promise<Response> 
     out.push({ ...r, fileUrl: r.file_id && r.file_status === "stored" ? await fileLink(env, publicBase(env, req), String(r.file_id)) : null });
   }
   return json({ roomId, messages: out });
+}
+
+// ---------- Bot → room: files the bot sends out (optional) ----------
+
+/** On unless OUTGOING_FILE_LINKS is set to off, 0, false or no. */
+function outgoingFileLinksOn(env: Env): boolean {
+  return !["off", "0", "false", "no"].includes((env.OUTGOING_FILE_LINKS ?? "on").trim().toLowerCase());
+}
+
+const LINE_IMAGE_TYPES = new Set(["image/jpeg", "image/png"]);
+const LINE_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+
+/**
+ * POST /bot/upload?roomId=…&fileName=…[&as=auto|image|link][&caption=…][&send=0][&replyToMessageId=…]
+ * Body: the raw file bytes, with the file's Content-Type.
+ * Saves the file in R2 for that room, sends it to the room, and returns a signed link.
+ * LINE cannot send an arbitrary file as a file message, so a PDF or similar goes out as a text
+ * message with the signed link. JPEG and PNG can go out as a LINE image (the link must be public https).
+ */
+async function botUpload(req: Request, env: Env, url: URL): Promise<Response> {
+  if (!(await bearerOk(req, env.BOT_REPLY_SECRET))) return json({ error: "unauthorized" }, 401);
+  if (!outgoingFileLinksOn(env)) return json({ error: "outgoing file links are turned off (OUTGOING_FILE_LINKS)" }, 403);
+  const roomId = url.searchParams.get("roomId");
+  if (!roomId) return json({ error: "roomId required" }, 400);
+  const room = await env.DB.prepare("SELECT id, allowed FROM rooms WHERE id = ?1").bind(roomId).first<{ id: string; allowed: number }>();
+  if (!room || !room.allowed) return json({ error: "unknown or disabled room" }, 404);
+
+  const as = url.searchParams.get("as") ?? "auto";
+  if (!["auto", "image", "link"].includes(as)) return json({ error: "as must be auto, image or link" }, 400);
+  const send = !["0", "false", "no"].includes((url.searchParams.get("send") ?? "1").toLowerCase());
+  const fileName = (url.searchParams.get("fileName") ?? "").replace(/[\u0000-\u001f\u007f/\\]/g, "_").slice(0, 200) || null;
+  const caption = (url.searchParams.get("caption") ?? "").trim().slice(0, 1000);
+  const replyTo = Number(url.searchParams.get("replyToMessageId")) || undefined;
+  const contentType = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase() || "application/octet-stream";
+  if (as === "image" && !LINE_IMAGE_TYPES.has(contentType)) return json({ error: "as=image needs a JPEG or PNG" }, 400);
+
+  if (Number(req.headers.get("content-length") ?? "0") > MAX_FILE_BYTES) return json({ error: "file too large (50 MB limit)" }, 413);
+  const bytes = await req.arrayBuffer();
+  if (bytes.byteLength === 0) return json({ error: "empty body: send the file bytes" }, 400);
+  if (bytes.byteLength > MAX_FILE_BYTES) return json({ error: "file too large (50 MB limit)" }, 413);
+
+  const now = Date.now();
+  const fileId = crypto.randomUUID();
+  const key = r2Key(roomId, fileId);
+  await env.FILES.put(key, bytes, {
+    httpMetadata: { contentType },
+    customMetadata: { roomId, direction: "out", ...(fileName ? { fileName } : {}) },
+  });
+  await env.DB.prepare(
+    "INSERT INTO files (id, room_id, r2_key, content_type, file_name, size, status, direction, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'stored', 'out', ?7)",
+  ).bind(fileId, roomId, key, contentType, fileName, bytes.byteLength, now).run();
+
+  const link = await fileLink(env, publicBase(env, req), fileId);
+  const ttl = Number(env.FILE_LINK_TTL_SECONDS) || 604800;
+  const base = { ok: true, fileId, url: link, expiresAt: new Date((Math.floor(now / 1000) + ttl) * 1000).toISOString(), contentType, name: fileName, size: bytes.byteLength };
+  if (!send) return json({ ...base, sent: false });
+
+  const asImage = as === "image" || (as === "auto" && LINE_IMAGE_TYPES.has(contentType) && bytes.byteLength <= LINE_IMAGE_MAX_BYTES && link.startsWith("https://"));
+  const label = fileName ?? "file";
+  const messages: unknown[] = asImage
+    ? [{ type: "image", originalContentUrl: link, previewImageUrl: link }]
+    : [{ type: "text", text: (caption ? caption + "\n" : "") + label + ": " + link }];
+  if (asImage && caption) messages.push({ type: "text", text: caption });
+
+  const sent = await deliver(env, roomId, messages, replyTo, now);
+  if (!sent.ok) {
+    // Nothing reached the room: do not leave a saved copy behind.
+    await env.FILES.delete(key);
+    await env.DB.prepare("UPDATE files SET status = 'failed' WHERE id = ?1").bind(fileId).run();
+    return json({ error: "LINE push failed", lineStatus: sent.lineStatus }, 502);
+  }
+  // The history row keeps the file id, not the signed link. GET /bot/messages signs a fresh link each time.
+  await env.DB.batch(messages.map((m, i) =>
+    env.DB.prepare("INSERT INTO messages (room_id, direction, type, text, file_id, sent_via, created_at) VALUES (?1, 'out', ?2, ?3, ?4, ?5, ?6)")
+      .bind(roomId, (m as { type: string }).type,
+        i === 0 ? (asImage ? "[image] " + label : (caption ? caption + "\n" : "") + "[file] " + label) : (m as { text?: string }).text ?? null,
+        i === 0 ? fileId : null, sent.via, now)));
+  return json({ ...base, sent: true, via: sent.via, as: asImage ? "image" : "link" });
 }
 
 // ---------- Files ----------
