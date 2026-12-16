@@ -1,0 +1,20 @@
+{
+  "name": "line-pa-starter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Connect your Grok Bot to a LINE Official Account with one Cloudflare Worker (D1 + R2).",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
+    "typecheck": "tsc --noEmit",
+    "test:local": "node test/local-e2e.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.174.0",
+    "@cloudflare/workers-types": "5.20261214.1",
+    "typescript": "^5.6.0"
+  }
+}

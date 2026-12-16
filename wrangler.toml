@@ -1,0 +1,35 @@
+# line-pa-starter: one Worker that connects a LINE Official Account to your Grok Bot.
+name = "line-pa-starter"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Real LINE endpoints. The local test overrides these to point at a mock.
+LINE_API_BASE = "https://api.line.me"
+LINE_DATA_API_BASE = "https://api-data.line.me"
+# Public https URL of this Worker (used to build file links and the reply URL
+# handed to your bot). Set after first deploy, e.g. https://line-pa-starter.<you>.workers.dev
+PUBLIC_BASE_URL = ""
+# Optional comma-separated LINE room/group/user ids. Empty = every room the OA is in.
+ALLOWED_ROOM_IDS = ""
+# How long signed file links stay valid, in seconds (default 7 days).
+FILE_LINK_TTL_SECONDS = "604800"
+
+# Secrets (never put these here; use `wrangler secret put NAME` or .dev.vars locally):
+#   LINE_CHANNEL_SECRET        LINE Messaging API channel secret (verifies webhooks)
+#   LINE_CHANNEL_ACCESS_TOKEN  long-lived channel access token (reply/push/content)
+#   BOT_WAKE_URL               your Grok Bot routine webhook URL
+#   BOT_WAKE_KEY               bearer key for that webhook
+#   BOT_REPLY_SECRET           secret your bot sends back to /bot/reply
+#   FILE_LINK_SECRET           signs file download links
+
+[[d1_databases]]
+binding = "DB"
+database_name = "line-pa-starter"
+# Replace with the id printed by `wrangler d1 create line-pa-starter`.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "line-pa-starter-files"

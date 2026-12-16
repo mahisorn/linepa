@@ -1,0 +1,7 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit .dev.vars.
+LINE_CHANNEL_SECRET=replace-me
+LINE_CHANNEL_ACCESS_TOKEN=replace-me
+BOT_WAKE_URL=https://example.invalid/your-grok-bot-webhook
+BOT_WAKE_KEY=replace-me
+BOT_REPLY_SECRET=replace-me-with-a-long-random-string
+FILE_LINK_SECRET=replace-me-with-a-long-random-string
