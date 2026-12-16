@@ -5,6 +5,17 @@ One Cloudflare Worker on the free plan, with D1 for messages and R2 for files. N
 
 Public repository: [mahisorn/linepa](https://github.com/mahisorn/linepa). License: MIT.
 
+## Prompt for your Grok Bot
+
+Paste this to your Grok Bot:
+
+```
+Read the README at https://github.com/mahisorn/linepa and set up linepa for me.
+Follow the setup checklist in order. Ask me before you create a LINE Official Account, sign in to Cloudflare or LINE, or change a LINE webhook.
+Never print or paste secrets, tokens, or webhook keys into the chat. Store them only as Worker secrets or in files, and refer to them by name or path.
+When setup is done, tell me the Worker URL and what I should send as the first test message.
+```
+
 ## How it works
 
 ```
